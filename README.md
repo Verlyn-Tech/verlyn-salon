@@ -62,6 +62,7 @@ Open http://localhost:3200. This uses `DB_PATH` (default `rebook.db`) and
 By default it only answers on this computer. To use it from another device, set
 `DASHBOARD_PASSWORD` (12+ characters) in `.env` and expose the dashboard port
 through an HTTPS tunnel. The browser then asks for a password; any username works.
+After 10 wrong passwords in 15 minutes, sign-in is locked for everyone for 15 minutes.
 Never expose it over plain HTTP, because the password would travel unencrypted.
 
 ## How the agents work together
@@ -75,7 +76,7 @@ Router agent    works out the intent and language
    |
 Specialist      Enquiry | Booking | Retention
    |
-Code guard      invented prices, discounts, false confirmations, links, medical topics
+Code guard      invented prices or times, discounts, false confirmations, links, medical topics
    |
 AI reviewer     a second model checks the draft (GUARD_LLM=off to skip)
    |

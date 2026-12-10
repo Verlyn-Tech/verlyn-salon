@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { handleInbound } from "../src/agents/orchestrator.ts";
+import { timesIn } from "../src/agents/rules.ts";
 import { ConsoleChannel, type Channel } from "../src/channels/types.ts";
 import { openDb } from "../src/db.ts";
 import { addSlot, confirmBooking, markEnteredElsewhere, notifyBookingConfirmed } from "../src/staff/operations.ts";
@@ -197,6 +198,40 @@ test("one busy service can't hide another service's slots", async () => {
   const prompt = llm.calls.find((c) => c.agent === "booking")!.system;
   assert.match(prompt, /2026-11-15T15:00/);
   assert.equal((prompt.match(/"service_id":"gel_nails"/g) ?? []).length, 5, "at most 5 slots per service");
+});
+
+test("clock times are read in English and Arabic, and prices and dates aren't", () => {
+  assert.deepEqual(timesIn("17:00, 5pm, 5:30 p.m., 10am, 12am, 12pm"), [1020, 1020, 1050, 600, 0, 720]);
+  assert.deepEqual(timesIn("الخميس 11:00 ص و ٠٦:٠٠ م"), [660, 1080]);
+  assert.deepEqual(timesIn("150 AED, 12 November, at 5, 90 minutes, 11:00 من يوم الخميس"), [660]);
+});
+
+test("an invented time is blocked, while real slots, hours and the customer's own time pass", async () => {
+  const offer = (reply: string, text = "What times do you have?") => {
+    const db = slotWorld();
+    const llm = new ScriptedLLM({
+      router: { intent: "booking", language: "en", confidence: 0.95 },
+      booking: { reply, action: "none", service_id: null, preferred_time: null, needs_human: false },
+      guard: { pass: true, issues: [] },
+    });
+    return handleInbound({ db, profile, llm, channel: new ConsoleChannel(true), now: () => NOW }, { from: "+971500000001", text });
+  };
+  const invented = await offer("We have Sunday 8 November at 12:30.");
+  assert.equal(invented.reason, "guard_rules:unknown_time_12:30");
+  assert.equal((await offer("We have Sunday 8 November at 15:00.")).outcome, "replied");
+  assert.equal((await offer("We have Sunday at 3pm.")).outcome, "replied", "same slot written as 3pm");
+  assert.equal((await offer("الأحد 8 نوفمبر الساعة 03:00 م")).outcome, "replied", "same slot in Arabic");
+  assert.equal((await offer("We're open until 21:00 on weekdays.")).outcome, "replied", "opening hours");
+  assert.equal((await offer("The team will check 18:30 for you.", "Can I come at 18:30?")).outcome, "replied", "customer's own time");
+});
+
+test("repeated wrong passwords lock sign-in, but a first visit doesn't count", async (t) => {
+  const password = "correct horse battery";
+  const get = await dashboard(t, password);
+  await Promise.all(Array.from({ length: 12 }, async () => assert.equal(await get(), 401, "visits without a password never lock")));
+  assert.equal(await get(basic(password)), 200);
+  await Promise.all(Array.from({ length: 10 }, () => get(basic("wrong password here"))));
+  assert.equal(await get(basic(password)), 429, "locked even for the right password");
 });
 
 test("a short dashboard password is refused at startup", () => {

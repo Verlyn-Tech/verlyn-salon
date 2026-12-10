@@ -20,6 +20,8 @@ export interface StaffOptions {
 }
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
+const MAX_FAILURES = 10;
+const LOCK_MS = 15 * 60_000;
 
 /** Browser sign-in (HTTP Basic). Any username; only the password is checked. */
 function signedIn(header: string | undefined, password: string): boolean {
@@ -51,11 +53,29 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 export function createStaffHandler({ db, profile, channel, basePath = "", runExclusive, password }: StaffOptions) {
   if (password !== undefined && password.length < 12) throw new Error("DASHBOARD_PASSWORD must be at least 12 characters");
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8").replaceAll("__API_BASE__", basePath);
+  // Behind a tunnel every visitor shares one address, so the lock is for everyone.
+  let failures: number[] = [];
+  let lockedUntil = 0;
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const host = req.headers.host ?? "";
     const hostname = host.replace(/:\d+$/, "");
     if (password) {
+      const now = Date.now();
+      if (now < lockedUntil) {
+        res.writeHead(429, { "Content-Type": "text/plain; charset=utf-8" })
+          .end("Too many wrong passwords. Sign-in is locked for 15 minutes.");
+        return;
+      }
       if (!signedIn(req.headers.authorization, password)) {
+        // The browser's first visit has no password yet; only wrong passwords count.
+        if (req.headers.authorization) {
+          failures = [...failures.filter((t) => now - t < LOCK_MS), now];
+          if (failures.length >= MAX_FAILURES) {
+            lockedUntil = now + LOCK_MS;
+            failures = [];
+            console.error("Staff dashboard: sign-in locked for 15 minutes after repeated wrong passwords.");
+          }
+        }
         await new Promise((r) => setTimeout(r, 1000)); // slows password guessing
         res.writeHead(401, { "WWW-Authenticate": 'Basic realm="Rebook staff", charset="UTF-8"' }).end();
         return;

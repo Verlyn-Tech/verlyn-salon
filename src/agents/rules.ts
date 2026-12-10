@@ -65,11 +65,36 @@ const CLAIMS_HUMAN = /\b(i('| a)m (a )?(real )?(human|person)|not (a )?(bot|robo
 const PRICE = /(?:aed|dhs?|dirhams?|درهم)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:aed|dhs?|dirhams?|درهم)/giu;
 const URL = /\bhttps?:\/\/\S+|\bwww\.\S+/giu;
 
+// A clock time: "17:00", "5pm", "5:30 p.m.", "06:00 م". Arabic ص/م only count as am/pm when no letter follows.
+const TIME = /(?<![\d:.,])(\d{1,2})(?::(\d{2}))?(?![\d:])\s*(a\.m\.|p\.m\.|am\b|pm\b|صباحاً|صباحا|مساءً|مساء|ص(?!\p{L})|م(?!\p{L}))?/giu;
+
+/**
+ * Minutes after midnight for every clock time in the text.
+ * shortcut: a bare hour like "at 5" isn't read as a time, since it can't be told from a price or date.
+ * shortcut: opening and closing times are always allowed, so an invented slot exactly at one of them
+ * passes; check times per day if that ever matters.
+ */
+export function timesIn(text: string): number[] {
+  const found: number[] = [];
+  for (const m of normalizeDigits(text).matchAll(TIME)) {
+    const minutes = m[2];
+    const marker = m[3]?.toLowerCase();
+    if (minutes === undefined && !marker) continue;
+    let hour = Number(m[1]);
+    if (hour > 24 || Number(minutes ?? 0) > 59) continue;
+    const pm = marker && /^(p|م)/.test(marker);
+    if (marker && hour <= 12) hour = (hour % 12) + (pm ? 12 : 0);
+    found.push(hour * 60 + Number(minutes ?? 0));
+  }
+  return found;
+}
+
 /**
  * Code-level guard. It can't be talked out of its rules, and runs on every
- * model-written reply whether or not the AI reviewer is on.
+ * model-written reply whether or not the AI reviewer is on. With allowedTimes,
+ * any clock time in the reply must be one of them, so an invented slot can't go out.
  */
-export function checkReply(draft: string, profile: SalonProfile): RuleResult {
+export function checkReply(draft: string, profile: SalonProfile, allowedTimes?: Set<number>): RuleResult {
   const violations: string[] = [];
   const text = normalizeDigits(draft).replace(/[‘’]/g, "'");
   if (!text.trim()) violations.push("empty");
@@ -86,6 +111,9 @@ export function checkReply(draft: string, profile: SalonProfile): RuleResult {
   for (const m of text.matchAll(PRICE)) {
     const value = Number((m[1] ?? m[2] ?? "").replace(/,/g, ""));
     if (!prices.has(value)) violations.push(`unknown_price_${value}`);
+  }
+  for (const t of allowedTimes ? timesIn(text) : []) {
+    if (!allowedTimes!.has(t)) violations.push(`unknown_time_${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`);
   }
   return { ok: violations.length === 0, violations };
 }

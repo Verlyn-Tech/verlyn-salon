@@ -5,7 +5,7 @@ import { audit, type DB } from "../db.ts";
 import { LLMUnavailableError, type JsonResult, type LLM } from "../llm/types.ts";
 import { fillName, redact } from "../privacy/redact.ts";
 import { effectiveProfile } from "../staff/operations.ts";
-import { checkReply, FIXED_TEXT, hardHandoffReason, hasArabic, isOptOut } from "./rules.ts";
+import { checkReply, FIXED_TEXT, hardHandoffReason, hasArabic, isOptOut, timesIn } from "./rules.ts";
 import type { BookingResult, EnquiryResult, RetentionResult } from "./schemas.ts";
 import {
   runBooking,
@@ -286,7 +286,13 @@ export async function handleInbound(deps: Deps, msg: InboundMessage): Promise<Tu
     }
 
     // 3. Guards: code first, since it is free and can't be persuaded.
-    const rules = checkReply(draft, profile);
+    // Times a reply may mention: open slots, opening hours, and anything already said in the chat.
+    const allowedTimes = new Set([
+      ...ctx.openSlots.flatMap((s) => timesIn(s.starts_at.slice(11))),
+      ...timesIn(profile.hours),
+      ...timesIn([ctx.message, ...ctx.history.map((h) => h.text)].join("\n")),
+    ]);
+    const rules = checkReply(draft, profile, allowedTimes);
     path.push("guard_rules");
     if (!rules.ok) {
       audit(db, at, client.id, "guard_rules", "blocked", { violations: rules.violations, draft });
