@@ -159,6 +159,46 @@ test("with a password, staff can sign in through a tunnel and others can't", asy
   assert.equal(await get({ Host: "salon.example.com", ...basic(password) }), 200);
 });
 
+test("a new contact who writes in Arabic gets the booking confirmation in Arabic", async () => {
+  const db = openDb();
+  const channel = new ConsoleChannel(true);
+  const llm = new ScriptedLLM({
+    router: { intent: "booking", language: "ar", confidence: 0.95 },
+    booking: { reply: "سيؤكد الفريق موعدك قريباً.", action: "request_new", service_id: ROOT, preferred_time: null, needs_human: false },
+    guard: { pass: true, issues: [] },
+  });
+  await handleInbound({ db, profile, llm, channel, now: () => NOW }, { from: "+971500000009", text: "أبغى أحجز صبغة جذور" });
+  addSlot(db, profile, ROOT, "2026-11-12T17:00", "2026-11-12T19:00");
+  const appointment = confirmBooking(db, 1, 1, NOW);
+  await notifyBookingConfirmed(db, channel, profile, appointment, NOW);
+  assert.match(channel.sent.at(-1)!.body, /تم تأكيد موعد/);
+});
+
+test("a customer's slot pick is released after 24 hours if staff don't act", async () => {
+  const db = slotWorld();
+  const run = (llm: ScriptedLLM, from: string, at: Date) =>
+    handleInbound({ db, profile, llm, channel: new ConsoleChannel(true), now: () => at }, { from, text: "Book me" });
+  await run(new ScriptedLLM(bookingAnswer(1)), "+971500000001", new Date("2026-11-06T07:00:00Z")); // 25 hours earlier
+  const later = new ScriptedLLM(bookingAnswer(null));
+  await run(later, "+971500000002", NOW);
+  assert.match(later.calls.find((c) => c.agent === "booking")!.system, /2026-11-08T15:00/);
+});
+
+test("one busy service can't hide another service's slots", async () => {
+  const db = openDb();
+  for (let h = 0; h < 25; h++) {
+    const day = String(8 + Math.floor(h / 10)).padStart(2, "0");
+    const hour = String(10 + (h % 10)).padStart(2, "0");
+    addSlot(db, profile, "gel_nails", `2026-11-${day}T${hour}:00`, `2026-11-${day}T${hour}:45`);
+  }
+  addSlot(db, profile, ROOT, "2026-11-15T15:00", "2026-11-15T17:00");
+  const llm = new ScriptedLLM(bookingAnswer(null));
+  await handleInbound({ db, profile, llm, channel: new ConsoleChannel(true), now: () => NOW }, { from: "+971500000001", text: "Book roots" });
+  const prompt = llm.calls.find((c) => c.agent === "booking")!.system;
+  assert.match(prompt, /2026-11-15T15:00/);
+  assert.equal((prompt.match(/"service_id":"gel_nails"/g) ?? []).length, 5, "at most 5 slots per service");
+});
+
 test("a short dashboard password is refused at startup", () => {
   assert.throws(() => createStaffHandler({ db: openDb(), profile, channel: new ConsoleChannel(true), password: "short" }), /at least 12/);
 });

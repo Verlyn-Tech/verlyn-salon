@@ -77,14 +77,23 @@ function salonTime(at: Date, timeZone: string): string {
 }
 
 function buildContext(db: DB, client: ClientRow, text: string, messageId: number | bigint, at: Date, timeZone: string): TurnContext {
+  // The soonest few slots per service, so one busy service can't crowd out the rest.
+  // A customer's pick holds a slot for 24 hours, then it's offered again if staff haven't acted.
   const openSlots = db
     .prepare(
-      `SELECT id, service_id, starts_at FROM availability_slots
-       WHERE status = 'available' AND starts_at >= ? AND starts_at < ?
-         AND id NOT IN (SELECT slot_id FROM booking_requests WHERE status = 'pending' AND slot_id IS NOT NULL)
-       ORDER BY starts_at LIMIT 20`,
+      `SELECT id, service_id, starts_at FROM (
+         SELECT id, service_id, starts_at, ROW_NUMBER() OVER (PARTITION BY service_id ORDER BY starts_at) AS n
+         FROM availability_slots
+         WHERE status = 'available' AND starts_at >= ? AND starts_at < ?
+           AND id NOT IN (SELECT slot_id FROM booking_requests
+                          WHERE status = 'pending' AND slot_id IS NOT NULL AND created_at >= ?)
+       ) WHERE n <= 5 ORDER BY starts_at`,
     )
-    .all(salonTime(at, timeZone), salonTime(new Date(at.getTime() + 14 * 86_400_000), timeZone)) as Omit<TurnContext["openSlots"][number], "when" | "when_ar">[];
+    .all(
+      salonTime(at, timeZone),
+      salonTime(new Date(at.getTime() + 14 * 86_400_000), timeZone),
+      new Date(at.getTime() - 86_400_000).toISOString(),
+    ) as Omit<TurnContext["openSlots"][number], "when" | "when_ar">[];
   // Models get weekdays wrong when they work them out from dates, so code supplies them.
   const format = { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "UTC" } as const;
   const day = new Intl.DateTimeFormat("en-GB", format);
@@ -141,6 +150,11 @@ export async function handleInbound(deps: Deps, msg: InboundMessage): Promise<Tu
   const inserted = db
     .prepare("INSERT INTO messages (client_id, direction, body, kind, provider_id, at) VALUES (?, 'in', ?, ?, ?, ?)")
     .run(client.id, msg.text, kind, msg.providerId ?? null, msg.sentAt && msg.sentAt < iso ? msg.sentAt : iso);
+  // Remember Arabic writers, so later messages from code (like booking confirmations) match.
+  if (kind === "text" && client.language !== "ar" && hasArabic(msg.text)) {
+    db.prepare("UPDATE clients SET language = 'ar' WHERE id = ?").run(client.id);
+    client.language = "ar";
+  }
   const profileLang: "en" | "ar" = client.language === "ar" ? "ar" : "en";
   // Follow the language they just wrote in. A voice note has no text to go by.
   const lang: "en" | "ar" = kind !== "text" ? profileLang : hasArabic(msg.text) ? "ar" : "en";

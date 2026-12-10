@@ -37,7 +37,7 @@ The dashboard includes booking requests, recorded appointments, manually entered
 availability slots in the salon's timezone, and editable AED service prices.
 The agents see open slots for the next 14 days and offer them to customers. When a
 customer picks one, it shows on their booking request and is pre-selected, and it
-isn't offered to anyone else while the request is pending. Record a new booking
+isn't offered to anyone else for 24 hours while the request is pending. Record a new booking
 against an available slot to reserve it, and the customer gets a confirmation in
 their language. On WhatsApp that only works within 24 hours of their last message;
 otherwise the booking is still saved and the dashboard tells you to contact them.
